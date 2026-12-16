@@ -310,6 +310,7 @@ void FreeToolbarData(STACKTOOLBAR *hStack);
 void SetToolbarButtons(STACKTOOLBAR *hStack);
 void ClearToolbarButtons();
 void UpdateToolbar(STACKTOOLBAR *hStack);
+void PostRefresh();
 void ViewItemCode(TOOLBARITEM *lpButton);
 void CallToolbar(STACKTOOLBAR *hStack, int nItem);
 void CallContextMenuShow(TOOLBARITEM *lpButton, int nPosX, int nPosY, INT_PTR *lpnMenuHeight);
@@ -391,6 +392,7 @@ SIZE sizeIcon={0};
 CHARRANGE64 crExtSetSel={0};
 UINT_PTR dwPaintTimerId=0;
 BOOL bLockRefresh=FALSE;
+BOOL bRefreshPending=FALSE; //An AKDLL_REFRESH message is already queued
 HWND hWndMainDlg=NULL;
 RECT rcMainMinMaxDialog={532, 174, 0, 0};
 RECT rcMainCurrentDialog={0};
@@ -850,7 +852,7 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
         goto NextProc;
     }
     if (!bLockRefresh)
-      PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+      PostRefresh();
   }
   else if (cwprs->message == WM_ACTIVATE)
   {
@@ -862,7 +864,7 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
     if (cwprs->hwnd == hMainWnd)
     {
       if (!bLockRefresh)
-        PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+        PostRefresh();
     }
   }
   else if (cwprs->message == WM_NOTIFY)
@@ -872,12 +874,12 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
       if (((NMHDR *)cwprs->lParam)->code == AEN_MODIFY)
       {
         if (!bLockRefresh)
-          PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+          PostRefresh();
       }
       else if (((NMHDR *)cwprs->lParam)->code == EN_SELCHANGE)
       {
         if (!bLockRefresh)
-          PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+          PostRefresh();
       }
     }
   }
@@ -906,6 +908,8 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
   }
   else if (uMsg == AKDLL_REFRESH)
   {
+    //Clear first, so changes made during the update queue another refresh
+    bRefreshPending=FALSE;
     if (hToolbar) UpdateToolbar(&hStackToolbar);
   }
   else if (uMsg == AKDLL_SETUP)
@@ -2213,6 +2217,13 @@ void ClearToolbarButtons()
   while (SendMessage(hToolbar, TB_DELETEBUTTON, 0, 0));
 }
 
+//Queue one refresh at most, however many notifications arrive before it is handled
+void PostRefresh()
+{
+  if (!bRefreshPending && hToolbarBG)
+    bRefreshPending=PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+}
+
 void UpdateToolbar(STACKTOOLBAR *hStack)
 {
   EDITINFO ei;
@@ -2358,7 +2369,8 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
               bChecked=FALSE;
               if (!lpParameter && (pf=(PLUGINFUNCTION *)SendMessage(hMainWnd, AKD_DLLFINDW, (WPARAM)wpFunction, 0)))
                 if (pf->bRunning) bChecked=TRUE;
-              SendMessage(hToolbar, TB_CHECKBUTTON, lpButton->tbb.idCommand, bChecked);
+              if (!SendMessage(hToolbar, TB_ISBUTTONCHECKED, lpButton->tbb.idCommand, 0) != !bChecked)
+                SendMessage(hToolbar, TB_CHECKBUTTON, lpButton->tbb.idCommand, bChecked);
             }
           }
         }
@@ -2770,6 +2782,7 @@ void DestroyToolbarWindow(BOOL bDestroyBG)
   {
     DestroyWindow(hToolbarBG);
     hToolbarBG=NULL;
+    bRefreshPending=FALSE; //Queued messages die with the window
     UnregisterClassWide(TOOLBARBACKGROUNDW, hInstanceDLL);
   }
 }
