@@ -171,9 +171,9 @@
 #define IAO_COPYWHITEASMASK  2 //IDI_ICONARROW2 icon used.
 
 //Icon size
-#define BIS_ICON16          0 //16x16 icons.
-#define BIS_ICON32          1 //32x32 icons.
-#define BIS_ICON24          2 //24x24 icons.
+#define BIS_ICON16          0 //32x32 icons.
+#define BIS_ICON32          1 //48x48 icons.
+#define BIS_ICON24          2 //40x40 icons.
 
 //Grayed icons
 #define GI_SYSTEM          0 //System drawing.
@@ -193,6 +193,22 @@
 
 #define TOOLBARBACKGROUNDA   "ToolbarBG"
 #define TOOLBARBACKGROUNDW  L"ToolbarBG"
+
+//SEPARATOR2: blank space with a vertical bar in the centre (added)
+//Syntax: SEPARATOR2(fraction, thickness), e.g. SEPARATOR2(1/2, 3). Both parameters are optional.
+//  fraction  - space width as a fraction of the icon width (1/2, 1/3, 1/1, ...)
+//  thickness - bar thickness in pixels
+#define SEPARATOR2_ID             0xE002  //Unique command ID, must not clash with button IDs (1, 2, 3...)
+#define SEPARATOR2_DEFAULT_NUM    1       //Default fraction numerator
+#define SEPARATOR2_DEFAULT_DEN    2       //Default fraction denominator
+#define SEPARATOR2_THICK_LARGE    4       //Default bar thickness for large and medium icons (48, 40)
+#define SEPARATOR2_THICK_SMALL    3       //Default bar thickness for small icons (32)
+#define SEPARATOR2_MAX_FRACTION   20      //Largest accepted numerator or denominator
+#define SEPARATOR2_MAX_THICKNESS  1000    //Largest accepted thickness
+#define SEPARATOR2_COLOR          RGB(64, 64, 64)  //Bar colour (dark grey)
+#ifndef TBIF_BYINDEX
+  #define TBIF_BYINDEX  0x80000000
+#endif
 
 #define ROWSHOW_UNCHANGE -2
 #define ROWSHOW_INVERT   -1
@@ -905,7 +921,47 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
   }
   else if (uMsg == WM_NOTIFY)
   {
-    if (((NMHDR *)lParam)->code == TTN_GETDISPINFOA)
+    if (((NMHDR *)lParam)->hwndFrom == hToolbar && ((NMHDR *)lParam)->code == NM_CUSTOMDRAW)
+    {
+      //Added: paint the vertical bar of SEPARATOR2
+      LPNMTBCUSTOMDRAW lpcd=(LPNMTBCUSTOMDRAW)lParam;
+
+      if (lpcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+        return CDRF_NOTIFYITEMDRAW;
+      if (lpcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
+      {
+        if (lpcd->nmcd.dwItemSpec == SEPARATOR2_ID)
+        {
+          //Bar is centred in the space, as tall as the icons and vertically centred
+          RECT rcBar=lpcd->nmcd.rc;
+          int nThick=HIWORD(lpcd->nmcd.lItemlParam);
+          int nOffset;
+          HBRUSH hBrush;
+
+          if (!nThick)
+            nThick=(sizeIcon.cx > 32)?SEPARATOR2_THICK_LARGE:SEPARATOR2_THICK_SMALL;
+          if (nThick > rcBar.right - rcBar.left)
+            nThick=rcBar.right - rcBar.left;
+          rcBar.left+=((rcBar.right - rcBar.left) - nThick) / 2;
+          rcBar.right=rcBar.left + nThick;
+
+          nOffset=((rcBar.bottom - rcBar.top) - sizeIcon.cy) / 2;
+          if (nOffset > 0)
+          {
+            rcBar.top+=nOffset;
+            rcBar.bottom=rcBar.top + sizeIcon.cy;
+          }
+          if (hBrush=CreateSolidBrush(SEPARATOR2_COLOR))
+          {
+            FillRect(lpcd->nmcd.hdc, &rcBar, hBrush);
+            DeleteObject(hBrush);
+          }
+          return CDRF_SKIPDEFAULT;
+        }
+      }
+      return CDRF_DODEFAULT;
+    }
+    else if (((NMHDR *)lParam)->code == TTN_GETDISPINFOA)
     {
       TOOLBARITEM *lpButton;
 
@@ -1215,6 +1271,13 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
   int nMessageID;
   BOOL bQuote;
   BOOL bMethod;
+  BOOL bSeparator2;
+  const wchar_t *wpWordBegin;
+  const wchar_t *wpSep2Param;
+  INT_PTR nSep2Num;
+  INT_PTR nSep2Den;
+  INT_PTR nSep2Thick;
+  int nSep2I;
   BOOL bPrevSeparator=FALSE;
   BOOL bInRow=TRUE;
 
@@ -1222,18 +1285,18 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
   {
     if (nBigIcons == BIS_ICON32)
     {
-      sizeIcon.cx=32 /*GetSystemMetrics(SM_CXICON)*/;
-      sizeIcon.cy=32 /*GetSystemMetrics(SM_CYICON)*/;
+      sizeIcon.cx=48 /*GetSystemMetrics(SM_CXICON)*/;
+      sizeIcon.cy=48 /*GetSystemMetrics(SM_CYICON)*/;
     }
     else if (nBigIcons == BIS_ICON24)
     {
-      sizeIcon.cx=24;
-      sizeIcon.cy=24;
+      sizeIcon.cx=40;
+      sizeIcon.cy=40;
     }
     else
     {
-      sizeIcon.cx=16 /*GetSystemMetrics(SM_CXSMICON)*/;
-      sizeIcon.cy=16 /*GetSystemMetrics(SM_CYSMICON)*/;
+      sizeIcon.cx=32 /*GetSystemMetrics(SM_CXSMICON)*/;
+      sizeIcon.cy=32 /*GetSystemMetrics(SM_CYSMICON)*/;
     }
     hStack->hImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
     ImageList_SetBkColor(hStack->hImageList, GetSysColor(COLOR_BTNFACE));
@@ -1471,12 +1534,102 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
         ++wpCount;
       }
       else nMinus=0;
+      wpWordBegin=wpCount;
+      while (*wpWordBegin == L' ' || *wpWordBegin == L'\t') ++wpWordBegin;
       GetWord(wpCount, wszButtonItem, MAX_PATH, &wpCount, &bQuote);
+
+      //Added: detect "SEPARATOR2" with or without "(fraction, thickness)"
+      bSeparator2=FALSE;
+      if (!bQuote)
+      {
+        for (nSep2I=0; L"SEPARATOR2"[nSep2I] && wszButtonItem[nSep2I] == L"SEPARATOR2"[nSep2I]; ++nSep2I);
+        if (!L"SEPARATOR2"[nSep2I] && (wszButtonItem[nSep2I] == L'\0' || wszButtonItem[nSep2I] == L'('))
+          bSeparator2=TRUE;
+      }
 
       if (!bQuote)
       {
         //Special item
-        if (!xstrcmpW(wszButtonItem, L"SEPARATOR") ||
+        if (bSeparator2)
+        {
+          //Added: SEPARATOR2(fraction, thickness), both optional, e.g. SEPARATOR2(1/2, 3) or SEPARATOR2(,3)
+          nSep2Num=SEPARATOR2_DEFAULT_NUM;
+          nSep2Den=SEPARATOR2_DEFAULT_DEN;
+          nSep2Thick=0;
+          wpSep2Param=wpWordBegin + 10;
+          while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+          if (*wpSep2Param == L'(')
+          {
+            ++wpSep2Param;
+            while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+
+            //Fraction
+            if (*wpSep2Param >= L'0' && *wpSep2Param <= L'9')
+            {
+              nSep2Num=xatoiW(wpSep2Param, &wpSep2Param);
+              nSep2Den=1;
+              while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+              if (*wpSep2Param == L'/')
+              {
+                ++wpSep2Param;
+                while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+                if (*wpSep2Param >= L'0' && *wpSep2Param <= L'9')
+                  nSep2Den=xatoiW(wpSep2Param, &wpSep2Param);
+                else
+                  nSep2Den=0;
+                while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+              }
+            }
+
+            //Thickness
+            if (*wpSep2Param == L',')
+            {
+              ++wpSep2Param;
+              while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+              if (*wpSep2Param >= L'0' && *wpSep2Param <= L'9')
+                nSep2Thick=xatoiW(wpSep2Param, &wpSep2Param);
+              while (*wpSep2Param == L' ' || *wpSep2Param == L'\t') ++wpSep2Param;
+            }
+
+            if (*wpSep2Param != L')')
+            {
+              nMessageID=STRID_PARSEMSG_NOCLOSEPARENTHESIS;
+              wpCount=wpSep2Param;
+              goto Error;
+            }
+            wpCount=wpSep2Param + 1;
+            if (nSep2Num < 1 || nSep2Num > SEPARATOR2_MAX_FRACTION || nSep2Den < 1 || nSep2Den > SEPARATOR2_MAX_FRACTION)
+            {
+              nMessageID=STRID_PARSEMSG_WRONGPARAMCOUNT;
+              goto Error;
+            }
+            if (nSep2Thick > SEPARATOR2_MAX_THICKNESS) nSep2Thick=SEPARATOR2_MAX_THICKNESS;
+          }
+
+          if (bInRow)
+          {
+            if (lpButton=StackInsertBeforeButton(hStack, lpNextRowItemFirstButton))
+            {
+              lpLastButton=lpButton;
+              if (lpRowItem && !lpRowItem->lpFirstToolbarItem)
+                lpRowItem->lpFirstToolbarItem=lpButton;
+              lpButton->nTextOffset=(int)(wpLineBegin - wpTextBegin);
+
+              //Created as a disabled, image-less button (not TBSTYLE_SEP): the toolbar always sends
+              //custom-draw notifications for buttons, and the width is set in SetToolbarButtons.
+              lpButton->tbb.iBitmap=-2;  //I_IMAGENONE
+              lpButton->tbb.idCommand=SEPARATOR2_ID;
+              lpButton->tbb.fsState=0;   //Not enabled, so it can't be clicked or highlighted
+              lpButton->tbb.fsStyle=TBSTYLE_BUTTON;
+              //Numerator, denominator and thickness, read back as lItemlParam in custom draw
+              lpButton->tbb.dwData=MAKELONG(MAKEWORD((BYTE)nSep2Num, (BYTE)nSep2Den), (WORD)nSep2Thick);
+              lpButton->tbb.iString=0;
+            }
+          }
+          bPrevSeparator=FALSE;
+          bMethod=TRUE;
+        }
+        else if (!xstrcmpW(wszButtonItem, L"SEPARATOR") ||
             !xstrcmpW(wszButtonItem, L"SEPARATOR1"))
         {
           if (bInRow && (!bPrevSeparator || !xstrcmpW(wszButtonItem, L"SEPARATOR")))
@@ -2029,6 +2182,26 @@ void SetToolbarButtons(STACKTOOLBAR *hStack)
 
     nMaxRowWidth=max(nRowWidth, nMaxRowWidth);
     SendMessage(hToolbar, TB_ADDBUTTONS, 1, (LPARAM)&lpButton->tbb);
+
+    if (lpButton->tbb.idCommand == SEPARATOR2_ID)
+    {
+      //Added: space width = icon width * numerator / denominator
+      TBBUTTONINFOW tbi;
+      int nNum=LOBYTE(LOWORD(lpButton->tbb.dwData));
+      int nDen=HIBYTE(LOWORD(lpButton->tbb.dwData));
+      int nWidth;
+
+      if (nDen < 1) nDen=1;
+      nWidth=(sizeIcon.cx * nNum + nDen / 2) / nDen;
+      if (nWidth < 1) nWidth=1;
+
+      xmemset(&tbi, 0, sizeof(TBBUTTONINFOW));
+      tbi.cbSize=sizeof(TBBUTTONINFOW);
+      tbi.dwMask=TBIF_SIZE|TBIF_BYINDEX;
+      tbi.cx=(WORD)nWidth;
+      //All SEPARATOR2 buttons share one command ID, so address the button just added by index
+      SendMessage(hToolbar, TB_SETBUTTONINFOW, SendMessage(hToolbar, TB_BUTTONCOUNT, 0, 0) - 1, (LPARAM)&tbi);
+    }
   }
 
   if (nToolbarSide == TBSIDE_LEFT || nToolbarSide == TBSIDE_RIGHT)
