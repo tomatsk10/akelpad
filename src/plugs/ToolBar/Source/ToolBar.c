@@ -284,6 +284,7 @@ VOID CALLBACK PaintTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTim
 
 BOOL CreateToolbarWindow();
 BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText);
+HICON FadeIcon(HICON hIcon);
 DWORD IsFlagOn(DWORD dwSetFlags, DWORD dwCheckFlags);
 int ParseRows(STACKROW *lpRowListStack);
 ROWITEM* GetRow(STACKROW *lpRowListStack, int nRow);
@@ -1092,6 +1093,82 @@ BOOL CreateToolbarWindow()
   return bResult;
 }
 
+//Make a disabled icon look clearly inactive by fading it into the toolbar
+#define DISABLED_OPACITY  45 //Percent. Lower value gives a fainter icon.
+
+HICON FadeIcon(HICON hIcon)
+{
+  ICONINFO ii;
+  BITMAP bm;
+  BITMAPINFO bmi;
+  BYTE *lpColor=NULL;
+  BYTE *lpMask=NULL;
+  HICON hResult=NULL;
+  HDC hDC;
+  COLORREF crBk=GetSysColor(COLOR_BTNFACE);
+  DWORD dwPixels;
+  DWORD i;
+  BOOL bAlpha=FALSE;
+
+  if (!GetIconInfo(hIcon, &ii))
+    return NULL;
+
+  if (ii.hbmColor && GetObjectA(ii.hbmColor, sizeof(BITMAP), &bm) && (hDC=GetDC(NULL)))
+  {
+    dwPixels=bm.bmWidth * bm.bmHeight;
+    lpColor=(BYTE *)GlobalAlloc(GPTR, dwPixels * 4);
+    lpMask=(BYTE *)GlobalAlloc(GPTR, dwPixels * 4);
+
+    if (lpColor && lpMask)
+    {
+      bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+      bmi.bmiHeader.biWidth=bm.bmWidth;
+      bmi.bmiHeader.biHeight=bm.bmHeight;
+      bmi.bmiHeader.biPlanes=1;
+      bmi.bmiHeader.biBitCount=32;
+      bmi.bmiHeader.biCompression=BI_RGB;
+      bmi.bmiHeader.biSizeImage=0;
+      bmi.bmiHeader.biXPelsPerMeter=0;
+      bmi.bmiHeader.biYPelsPerMeter=0;
+      bmi.bmiHeader.biClrUsed=0;
+      bmi.bmiHeader.biClrImportant=0;
+
+      if (GetDIBits(hDC, ii.hbmColor, 0, bm.bmHeight, lpColor, &bmi, DIB_RGB_COLORS) &&
+          GetDIBits(hDC, ii.hbmMask, 0, bm.bmHeight, lpMask, &bmi, DIB_RGB_COLORS))
+      {
+        for (i=0; i < dwPixels; ++i)
+          if (lpColor[i * 4 + 3]) bAlpha=TRUE;
+
+        for (i=0; i < dwPixels; ++i)
+        {
+          BYTE *p=lpColor + i * 4;
+
+          if (bAlpha)
+          {
+            //Icon with alpha channel: make it semi-transparent
+            p[3]=(BYTE)(p[3] * DISABLED_OPACITY / 100);
+          }
+          else if (!lpMask[i * 4])
+          {
+            //Icon without alpha channel: blend opaque pixels with background
+            p[0]=(BYTE)((p[0] * DISABLED_OPACITY + GetBValue(crBk) * (100 - DISABLED_OPACITY)) / 100);
+            p[1]=(BYTE)((p[1] * DISABLED_OPACITY + GetGValue(crBk) * (100 - DISABLED_OPACITY)) / 100);
+            p[2]=(BYTE)((p[2] * DISABLED_OPACITY + GetRValue(crBk) * (100 - DISABLED_OPACITY)) / 100);
+          }
+        }
+        if (SetDIBits(hDC, ii.hbmColor, 0, bm.bmHeight, lpColor, &bmi, DIB_RGB_COLORS))
+          hResult=CreateIconIndirect(&ii);
+      }
+    }
+    if (lpColor) GlobalFree((HGLOBAL)lpColor);
+    if (lpMask) GlobalFree((HGLOBAL)lpMask);
+    ReleaseDC(NULL, hDC);
+  }
+  if (ii.hbmColor) DeleteObject(ii.hbmColor);
+  if (ii.hbmMask) DeleteObject(ii.hbmMask);
+  return hResult;
+}
+
 BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
 {
   ROWITEM *lpRowItem=NULL;
@@ -1532,9 +1609,12 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (hAdjustIcon=IconMenu_AdjustIcon(NULL, hIcon, TRUE, 30, 0))
+                  if (hAdjustIcon=IconMenu_AdjustIcon(NULL, hIcon, TRUE, 40, 0))
                   {
-                    ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
+                    HICON hFadedIcon=FadeIcon(hAdjustIcon);
+
+                    ImageList_AddIcon(hStack->hDisabledImageList, hFadedIcon?hFadedIcon:hAdjustIcon);
+                    if (hFadedIcon) DestroyIcon(hFadedIcon);
                     DestroyIcon(hAdjustIcon);
                   }
                 }
