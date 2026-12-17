@@ -69,6 +69,7 @@
 #define IDC_SIDE_LABEL                  1111
 #define IDC_ROWS_LABEL                  1112
 #define IDC_ROWS                        1113
+#define IDC_WRAP                        1114
 #define IDM_SETUP                       1201
 #define IDC_STATIC                      -1
 
