@@ -1140,7 +1140,6 @@ LRESULT CALLBACK NewMainProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
   else if (uMsg == AKDN_MAIN_ONFINISH)
   {
     NewMainProcData->NextProc(hWnd, uMsg, wParam, lParam);
-    if (hWndMainDlg) SendMessage(hWndMainDlg, WM_COMMAND, IDCANCEL, 0);
     UninitMain();
     return FALSE;
   }
@@ -2927,13 +2926,6 @@ void SetToolbarButtons(STACKTOOLBAR *hStack)
   {
     if (nToolbarSide == TBSIDE_LEFT || nToolbarSide == TBSIDE_RIGHT)
       lpButton->tbb.fsState|=TBSTATE_WRAP;
-    else if (lpButton->bBreak && !lpButton->prev)
-    {
-      //First button with TBSTATE_WRAP + TBSTYLE_SEP signal to remove CCS_NODIVIDER
-      //style (already done in CreateToolbarData) and don't add this button.
-      continue;
-    }
-
     SendMessage(hToolbar, TB_ADDBUTTONS, 1, (LPARAM)&lpButton->tbb);
 
     if (lpButton->tbb.idCommand == SEPARATOR2_ID)
@@ -2958,7 +2950,7 @@ void SetToolbarButtons(STACKTOOLBAR *hStack)
   }
 }
 
-//Added: set or clear TBSTATE_WRAP of the button at nIndex, leaving its other states (enabled, checked) alone.
+//Added: set or clear TBSTATE_WRAP of the toolbar button at nIndex, leaving its other states alone.
 //Addressed by index because all SEPARATOR2 buttons share one command ID.
 void SetToolbarButtonWrap(int nIndex, BOOL bWrap)
 {
@@ -2977,8 +2969,6 @@ void SetToolbarButtonWrap(int nIndex, BOOL bWrap)
   }
 }
 
-//Calculates sizeToolbar. For a top or bottom toolbar it also wraps the buttons that do not fit
-//in nClientWidth (only if bWrappable is set). Pass -1 when the toolbar is created.
 void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
 {
   TOOLBARITEM *lpButton;
@@ -2987,9 +2977,9 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
   int nMaxButtonWidth;
   int nClientEdge=4;
   int nRowWidth=nClientEdge;
-  int nIndex=0; //Index of the button in the toolbar control.
-  int nSepIndex=0;
-  int nSepWidth;
+  int nIndex=0;     //Index of lpButton in the toolbar control (added)
+  int nSepIndex=0;  //Index of lpSepButton (added)
+  BOOL bOnCreate=FALSE;
 
   if (nClientWidth == -1)
   {
@@ -2998,37 +2988,33 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
       GetClientRect(hMainWnd, &rc);
       nClientWidth=rc.right;
     }
+    bOnCreate=TRUE;
     nButtonWidthSep=0;
     nButtonWidthArror=0;
   }
   sizeButtons.cx=sizeIcon.cx + 8;
   sizeButtons.cy=sizeIcon.cy + 6;
-  sizeToolbar.cx=sizeIcon.cx + 12;
+  sizeToolbar.cx=sizeIcon.cx + 10;
   sizeToolbar.cy=sizeIcon.cy + 12;
 
   nMaxButtonWidth=sizeButtons.cx;
 
   for (lpButton=hStack->first; lpButton; lpButton=lpButton->next)
   {
-    //First button with TBSTATE_WRAP + TBSTYLE_SEP is not in the toolbar (see SetToolbarButtons).
-    if ((nToolbarSide == TBSIDE_TOP || nToolbarSide == TBSIDE_BOTTOM) &&
-        lpButton->bBreak && !lpButton->prev)
-    {
-      if (lpButton->tbb.fsStyle & TBSTYLE_SEP)
-        sizeToolbar.cy+=2;
-      continue;
-    }
-
     if (lpButton->tbb.idCommand == SEPARATOR2_ID)
     {
-      //Added: width of the blank space, same formula as in SetToolbarButtons
+      //Added: SEPARATOR2 width = icon width * numerator / denominator (same formula as SetToolbarButtons)
       int nNum=LOBYTE(LOWORD(lpButton->tbb.dwData));
       int nDen=HIBYTE(LOWORD(lpButton->tbb.dwData));
 
       if (nDen < 1) nDen=1;
-      nSepWidth=(sizeIcon.cx * nNum + nDen / 2) / nDen;
-      if (nSepWidth < 1) nSepWidth=1;
-      lpButton->nButtonWidth=nSepWidth;
+      lpButton->nButtonWidth=(sizeIcon.cx * nNum + nDen / 2) / nDen;
+      if (lpButton->nButtonWidth < 1) lpButton->nButtonWidth=1;
+      if (nRowWidth > nClientEdge)
+      {
+        lpSepButton=lpButton;
+        nSepIndex=nIndex;
+      }
     }
     else if (lpButton->tbb.fsStyle & TBSTYLE_SEP)
     {
@@ -3039,6 +3025,8 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
         else
           nButtonWidthSep=8;
       }
+      lpSepButton=lpButton;
+      nSepIndex=nIndex;
       lpButton->nButtonWidth=nButtonWidthSep;
     }
     else
@@ -3051,22 +3039,17 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
           if (SendMessage(hToolbar, TB_GETITEMRECT, nIndex, (LPARAM)&rc))
             nButtonWidthArror=(rc.right - rc.left) - lpButton->nButtonWidth;
           else
-            nButtonWidthArror=nBigIcons?10:9;
+            nButtonWidthArror=19;
         }
         lpButton->nButtonWidth+=nButtonWidthArror;
       }
-    }
-    //A separator is a preferred place to wrap, unless it is first in its row.
-    if (((lpButton->tbb.fsStyle & TBSTYLE_SEP) || lpButton->tbb.idCommand == SEPARATOR2_ID) && nRowWidth > nClientEdge)
-    {
-      lpSepButton=lpButton;
-      nSepIndex=nIndex;
     }
     nRowWidth+=lpButton->nButtonWidth;
 
     if (nToolbarSide == TBSIDE_LEFT || nToolbarSide == TBSIDE_RIGHT)
     {
       //TBSTATE_WRAP already set in SetToolbarButtons
+      //lpButton->tbb.fsState|=TBSTATE_WRAP;
       nMaxButtonWidth=max(lpButton->nButtonWidth, nMaxButtonWidth);
     }
     else
@@ -3082,7 +3065,7 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
             lpButton=lpSepButton;
             nIndex=nSepIndex;
           }
-          else if (lpButton->prev && (lpButton->prev->prev || !lpButton->prev->bBreak))
+          else if (lpButton->prev)
           {
             lpButton=lpButton->prev;
             --nIndex;
@@ -3095,10 +3078,7 @@ void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth)
         }
         lpSepButton=NULL;
         nRowWidth=nClientEdge;
-        if (lpButton->next)
-          sizeToolbar.cy+=sizeButtons.cy + ((lpButton->tbb.fsStyle & TBSTYLE_SEP)?8:0);
-        else
-          sizeToolbar.cy+=(lpButton->tbb.fsStyle & TBSTYLE_SEP)?2:0;
+        sizeToolbar.cy+=sizeButtons.cy + ((lpButton->tbb.fsStyle & TBSTYLE_SEP)?8:0);
       }
       else if (lpButton->tbb.fsState & TBSTATE_WRAP)
       {
@@ -4249,7 +4229,7 @@ const wchar_t* GetLangStringW(LANGID wLangID, int nStringID)
     if (nStringID == STRID_SIDE)
       return L"\x0421\x0442\x043E\x0440\x043E\x043D\x0430";
     if (nStringID == STRID_ROWS)
-      return L"\x0420\x044F\x0434\x044B (1,2...)";
+      return L"\x0420\x044F\x0434\x044B";
     if (nStringID == STRID_WRAP)
       return L"\x041F\x0435\x0440\x0435\x043D\x043E\x0441";
     if (nStringID == STRID_PARSEMSG_UNKNOWNSPECIAL)
@@ -4470,7 +4450,7 @@ SEPARATOR1\r";
     if (nStringID == STRID_SIDE)
       return L"Side";
     if (nStringID == STRID_ROWS)
-      return L"Rows (1,2...)";
+      return L"Rows";
     if (nStringID == STRID_WRAP)
       return L"Wrap";
     if (nStringID == STRID_PARSEMSG_UNKNOWNSPECIAL)
@@ -4761,6 +4741,8 @@ void InitMain()
 void UninitMain()
 {
   bInitMain=FALSE;
+
+  if (hWndMainDlg) SendMessage(hWndMainDlg, WM_COMMAND, IDCANCEL, 0);
 
   //Save options
   if (dwSaveFlags)
