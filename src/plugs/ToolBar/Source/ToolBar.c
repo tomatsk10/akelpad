@@ -196,6 +196,9 @@
 #define INACTIVE_GROW         0   //Outline thickness. 0 = same as the normal icon, 1 = one pixel wider on each side.
 #define INACTIVE_SCALE        100  //Inactive icon size in percent of the normal icon (100 = same size). Applied after the outline is built.
 #define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
+#define INACTIVE_BLACK_MAX    120 //A pixel counts as black ink if its brightest channel is at or below this and it is not colourful.
+#define INACTIVE_SOLID_PERCENT 2  //Icons where black ink is under this percent of the opaque pixels are solid: all opaque pixels are filled with InactiveColor.
+#define INACTIVE_BACKGROUND_PERCENT 98 //Icons that are opaque over at least this percent of the canvas have a background and are never treated as solid.
 
 #define IMENU_EDIT     0x00000001
 #define IMENU_CHECKS   0x00000004
@@ -1656,6 +1659,8 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
   int nMin;
   int nDark;
   int nChroma;
+  int nOpaque;
+  int nBlack;
   int nGate;
   int nWeight;
   int nBest;
@@ -1666,6 +1671,7 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
   int dy;
   int i;
   BOOL bHasAlpha=FALSE;
+  BOOL bSolid=FALSE;
 
   if (!GetIconInfo(hIcon, &ii))
     return NULL;
@@ -1795,6 +1801,34 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
     }
   }
 
+  //Classify the icon.
+  //Outline icon (black outline, coloured fill): the outline becomes InactiveColor, the fill becomes transparent.
+  //Solid icon (no black ink, transparent background): every opaque pixel becomes InactiveColor.
+  nOpaque=0;
+  nBlack=0;
+  for (i=0; i < nCount; ++i)
+  {
+    if (bHasAlpha)
+      nSrcAlpha=lpColor[i * 4 + 3];
+    else
+      nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
+    if (nSrcAlpha >= 128)
+    {
+      ++nOpaque;
+      nMax=lpColor[i * 4 + 2];
+      nMin=lpColor[i * 4 + 2];
+      if (lpColor[i * 4 + 1] > nMax) nMax=lpColor[i * 4 + 1];
+      if (lpColor[i * 4] > nMax) nMax=lpColor[i * 4];
+      if (lpColor[i * 4 + 1] < nMin) nMin=lpColor[i * 4 + 1];
+      if (lpColor[i * 4] < nMin) nMin=lpColor[i * 4];
+      if (nMax <= INACTIVE_BLACK_MAX && nMax - nMin <= INACTIVE_CHROMA_LOW)
+        ++nBlack;
+    }
+  }
+  bSolid=(nOpaque > 0 &&
+          nOpaque * 100 < nCount * INACTIVE_BACKGROUND_PERCENT &&
+          nBlack * 100 < nOpaque * INACTIVE_SOLID_PERCENT);
+
   //Weight 0-255 per pixel: opaque and dark = strong, light or transparent = 0.
   for (i=0; i < nCount; ++i)
   {
@@ -1827,14 +1861,22 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
     else
       nGate=((INACTIVE_CHROMA_HIGH - nChroma) * 255) / (INACTIVE_CHROMA_HIGH - INACTIVE_CHROMA_LOW);
 
-    nWeight=(nDark * nGate) / 255;
-    nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
+    if (bSolid)
+    {
+      //Solid icon: keep the shape, including its anti-aliased edge, and colour all of it.
+      nWeight=nSrcAlpha;
+    }
+    else
+    {
+      nWeight=(nDark * nGate) / 255;
+      nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
+    }
     lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
     lpGrown[i]=(BYTE)nSrcAlpha; //Temporarily retain the source opacity.
   }
 
-  //Add the outer edge of every opaque shape. This also handles icons made entirely
-  //from solid colours, which have no black line for the dark-pixel detector to find.
+  //Add the outer edge of every opaque shape, so shapes that have no black line of their own
+  //still get a closed outline.
   for (y=0; y < nHeight; ++y)
   {
     for (x=0; x < nWidth; ++x)
