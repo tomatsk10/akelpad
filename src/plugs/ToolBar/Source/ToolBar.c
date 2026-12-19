@@ -115,6 +115,10 @@
 #define STRID_CANCEL                          30
 #define STRID_DEFAULTMENU                     31
 
+#ifndef WM_CLIPBOARDUPDATE
+  #define WM_CLIPBOARDUPDATE  0x031D
+#endif
+
 #define AKDLL_RECREATE        (WM_USER + 100)
 #define AKDLL_REFRESH         (WM_USER + 101)
 #define AKDLL_SETUP           (WM_USER + 102)
@@ -177,6 +181,21 @@
 //Grayed icons
 #define GI_SYSTEM          0 //System drawing.
 #define GI_PLUGIN          1 //Plugin drawing.
+#define GI_OUTLINE         2 //Inactive icons become outlines in the InactiveColor colour (added).
+#define GI_INK             3 //As 2, but each icon's own main (darkest) colour is treated as black. For icons drawn in one colour, e.g. blue (added).
+
+//Inactive outline rendering (GrayedIcons=2).
+//Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
+#define INACTIVE_GRAY         220 //Default colour of the inactive icon lines is this grey (R=G=B). Used when the toolbar ini file has no InactiveColor=R,G,B.
+#define INACTIVE_R            INACTIVE_GRAY //Default red   (0-255).
+#define INACTIVE_G            INACTIVE_GRAY //Default green (0-255).
+#define INACTIVE_B            INACTIVE_GRAY //Default blue  (0-255).
+#define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
+#define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
+#define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
+#define INACTIVE_GROW         0   //Outline thickness. 0 = same as the normal icon, 1 = one pixel wider on each side.
+#define INACTIVE_SCALE        100  //Inactive icon size in percent of the normal icon (100 = same size). Applied after the outline is built.
+#define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
 #define IMENU_CHECKS   0x00000004
@@ -219,6 +238,19 @@
 #define SEPARATOR2_MAX_FRACTION   20      //Largest accepted numerator or denominator
 #define SEPARATOR2_MAX_THICKNESS  1000    //Largest accepted thickness
 #define SEPARATOR2_COLOR          RGB(64, 64, 64)  //Bar colour (dark grey)
+
+//Small toolbar at the top of the setup dialog (added)
+#define DLGBAR_FIRST_ID    0xE100  //Must not clash with IDOK, IDCANCEL or other dialog IDs
+#define DLGBAR_COMMAND     1       //Internal AkelPad command (nCommand)
+#define DLGBAR_SCRIPT      2       //Script run by the Scripts plugin (wpText = script file name)
+#define DLGBAR_EXEC        3       //External program (wpText = command line)
+#define DLGBAR_SELECTALL   4       //Select all text in the dialog edit box
+#define DLGBAR_MAX         8       //Largest number of user items
+#define DLGBAR_LABEL_SIZE  32
+#define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
+#define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
+#define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
+#define OF_DLGBAR          0x8
 
 typedef struct _STATEIF {
   struct _STATEIF *next;
@@ -287,7 +319,19 @@ typedef struct {
 
 #define DLLA_CONTEXTMENU_SHOWSUBMENU   1
 
+//Setup dialog toolbar item (added)
+typedef struct {
+  wchar_t wszLabel[DLGBAR_LABEL_SIZE];
+  wchar_t wszCommand[MAX_PATH];
+} DLGBARITEM;
+
 //Functions prototypes
+HWND CreateDlgBar(HWND hDlg, HWND hWndBelow);
+void FillDlgBar(HWND hWndBar);
+void CallDlgBar(HWND hDlg, int nIndex);
+void EditDlgBar(HWND hDlg);
+HWND CreateDlgBarControl(HWND hDlg, const wchar_t *wpClass, const wchar_t *wpText, DWORD dwStyle, int x, int y, int cx, int cy, int nID, HFONT hFont);
+BOOL CALLBACK DlgBarEditProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK NewEditDlgProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 DWORD WINAPI ThreadProc(LPVOID lpParameter);
@@ -307,6 +351,11 @@ void FreeRows(STACKROW *lpRowListStack);
 void FreeToolbarData(STACKTOOLBAR *hStack);
 void SetToolbarSize(STACKTOOLBAR *hStack, int nClientWidth);
 int GetSeparator2Width(TOOLBARITEM *lpButton);
+HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode);
+BOOL ParseInactiveColor(const wchar_t *wpText, int *lpR, int *lpG, int *lpB);
+void ApplyInactiveColor();
+int InkNormalize(int nValue, int nInk);
+BOOL ClipboardHasText();
 void SetToolbarButtons(STACKTOOLBAR *hStack);
 void ClearToolbarButtons();
 void UpdateToolbar(STACKTOOLBAR *hStack);
@@ -383,6 +432,10 @@ int nBigIcons=BIS_ICON16;
 BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
 int nGrayedIcons=GI_SYSTEM;
+int nInactiveR=INACTIVE_R; //Colour used for inactive icons. Start at the defaults embedded in the DLL
+int nInactiveG=INACTIVE_G; //and are replaced by InactiveColor=R,G,B from the ini file.
+int nInactiveB=INACTIVE_B;
+wchar_t wszInactiveColor[32]=L""; //InactiveColor=R,G,B text from the ini file (empty = not set).
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
 BOOL bWrappable=FALSE;
@@ -395,6 +448,13 @@ CHARRANGE64 crExtSetSel={0};
 UINT_PTR dwPaintTimerId=0;
 BOOL bLockRefresh=FALSE;
 HWND hWndMainDlg=NULL;
+
+//Setup dialog toolbar items: defaults until the user saves their own (added)
+DLGBARITEM DlgBarItems[DLGBAR_MAX]={
+  {L"Select All",   L"SelectAll"},
+  {L"Find/Replace", L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\Claude_FindReplace4_x64.exe\""},
+  {L"Find",         L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\DS_PhraseSearch.exe\""}
+};
 RECT rcMainMinMaxDialog={532, 174, 0, 0};
 RECT rcMainCurrentDialog={0};
 int nFocusChanged=0;
@@ -503,6 +563,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   static HWND hWndWrapCheck;
   static HWND hWndOK;
   static HWND hWndCancel;
+  static HWND hWndDlgBar;
   static RESIZEDIALOG rds[]={{&hWndToolBarText,      RDS_SIZE|RDS_X, 0},
                              {&hWndToolBarText,      RDS_SIZE|RDS_Y, 0},
                              {&hWndBigIconsCheck,    RDS_MOVE|RDS_Y, 0},
@@ -582,6 +643,9 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
     if (bWrappable)
       SendMessage(hWndWrapCheck, BM_SETCHECK, BST_CHECKED, 0);
 
+    //Added. Must stay before AKD_RESIZEDIALOG (end of this function) so it sees the new edit position.
+    hWndDlgBar=CreateDlgBar(hDlg, hWndToolBarText);
+
     lpOldEditDlgProc=(WNDPROC)GetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC);
     SetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC, (UINT_PTR)NewEditDlgProc);
 
@@ -618,6 +682,16 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   }
   else if (uMsg == WM_COMMAND)
   {
+    if (hWndDlgBar && (HWND)lParam == hWndDlgBar)
+    {
+      if (LOWORD(wParam) == DLGBAR_EDIT_ID)
+      {
+        EditDlgBar(hDlg);
+        FillDlgBar(hWndDlgBar);
+      }
+      else CallDlgBar(hDlg, LOWORD(wParam) - DLGBAR_FIRST_ID);
+      return TRUE;
+    }
     if (LOWORD(wParam) == IDC_SIDELEFT ||
         LOWORD(wParam) == IDC_SIDETOP ||
         LOWORD(wParam) == IDC_SIDERIGHT ||
@@ -772,6 +846,208 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   return FALSE;
 }
 
+//Added: (re)build the buttons. "Edit..." comes first so it is never cut off.
+void FillDlgBar(HWND hWndBar)
+{
+  TBBUTTON tbb[DLGBAR_MAX + 1];
+  int nCount=1;
+  int i;
+
+  while (SendMessage(hWndBar, TB_DELETEBUTTON, 0, 0));
+
+  xmemset(tbb, 0, sizeof(tbb));
+  tbb[0].idCommand=DLGBAR_EDIT_ID;
+  tbb[0].iString=(INT_PTR)L"Edit...";
+
+  for (i=0; i < DLGBAR_MAX; ++i)
+  {
+    if (*DlgBarItems[i].wszLabel && *DlgBarItems[i].wszCommand)
+    {
+      tbb[nCount].idCommand=DLGBAR_FIRST_ID + i;
+      tbb[nCount].iString=(INT_PTR)DlgBarItems[i].wszLabel;
+      ++nCount;
+    }
+  }
+  for (i=0; i < nCount; ++i)
+  {
+    tbb[i].iBitmap=-2;  //I_IMAGENONE
+    tbb[i].fsState=TBSTATE_ENABLED;
+    tbb[i].fsStyle=TBSTYLE_BUTTON|TBSTYLE_AUTOSIZE;
+  }
+  SendMessage(hWndBar, TB_ADDBUTTONSW, nCount, (LPARAM)tbb);
+}
+
+//Added: create the dialog toolbar above hWndBelow and shrink that control to make room
+HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
+{
+  HWND hWndBar;
+  RECT rc;
+  int nHeight;
+
+  GetWindowRect(hWndBelow, &rc);
+  MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+
+  if (!(hWndBar=CreateWindowExWide(0, L"ToolbarWindow32", NULL,
+                  WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|TBSTYLE_LIST|CCS_NOPARENTALIGN|CCS_NORESIZE|CCS_NODIVIDER,
+                  0, 0, 0, 0, hDlg, NULL, hInstanceDLL, NULL)))
+    return NULL;
+
+  SendMessage(hWndBar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+  SendMessage(hWndBar, WM_SETFONT, SendMessage(hDlg, WM_GETFONT, 0, 0), FALSE);
+  SendMessage(hWndBar, TB_SETBITMAPSIZE, 0, MAKELONG(0, 0));
+
+  FillDlgBar(hWndBar);
+
+  nHeight=HIWORD(SendMessage(hWndBar, TB_GETBUTTONSIZE, 0, 0)) + 4;
+  SetWindowPos(hWndBar, 0, rc.left, rc.top, rc.right - rc.left, nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  return hWndBar;
+}
+
+//Added: run a dialog toolbar button
+void CallDlgBar(HWND hDlg, int nIndex)
+{
+  const wchar_t *wpCommand;
+  const wchar_t *wpEnd;
+  int nLen;
+  int nCommand;
+  BOOL bScript;
+
+  if (nIndex < 0 || nIndex >= DLGBAR_MAX) return;
+  wpCommand=DlgBarItems[nIndex].wszCommand;
+  nLen=(int)xstrlenW(wpCommand);
+  if (!nLen) return;
+  nCommand=(int)xatoiW(wpCommand, &wpEnd);
+
+  //A .js or .vbs name without a folder is run by the Scripts plugin
+  bScript=((nLen > 3 && !xstrcmpiW(wpCommand + nLen - 3, L".js")) ||
+           (nLen > 4 && !xstrcmpiW(wpCommand + nLen - 4, L".vbs")));
+  for (wpEnd=wpCommand; *wpEnd; ++wpEnd)
+    if (*wpEnd == L'\\') bScript=FALSE;
+  for (wpEnd=wpCommand; *wpEnd >= L'0' && *wpEnd <= L'9'; ++wpEnd);
+
+  //The find tools and Select All work on the edit box, so give it the focus
+  SetFocus(GetDlgItem(hDlg, IDC_TOOLBARTEXT));
+
+  if (!xstrcmpiW(wpCommand, L"SelectAll"))
+  {
+    SendDlgItemMessage(hDlg, IDC_TOOLBARTEXT, EM_SETSEL, 0, -1);
+  }
+  else if (!*wpEnd)
+  {
+    PostMessage(hMainWnd, WM_COMMAND, nCommand, 0);
+  }
+  else if (bScript)
+  {
+    //One memory block: call header, Scripts::Main parameters, script name. AkelPad frees it.
+    PLUGINCALLPOSTW *pcp;
+    INT_PTR *lpParams;
+    wchar_t *wpName;
+    int nNameSize=((int)xstrlenW(wpCommand) + 1) * sizeof(wchar_t);
+
+    if (pcp=(PLUGINCALLPOSTW *)GlobalAlloc(GPTR, sizeof(PLUGINCALLPOSTW) + 3 * sizeof(INT_PTR) + nNameSize))
+    {
+      lpParams=(INT_PTR *)((unsigned char *)pcp + sizeof(PLUGINCALLPOSTW));
+      wpName=(wchar_t *)(lpParams + 3);
+      xmemcpy(wpName, wpCommand, nNameSize);
+      lpParams[0]=3 * sizeof(INT_PTR);  //Structure size
+      lpParams[1]=1;                    //Action: execute script
+      lpParams[2]=(INT_PTR)wpName;
+      xstrcpynW(pcp->szFunction, L"Scripts::Main", MAX_PATH);
+      pcp->lParam=(LPARAM)lpParams;
+      PostMessage(hMainWnd, AKD_DLLCALLW, 0, (LPARAM)pcp);
+    }
+  }
+  else
+  {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    wchar_t wszCmdLine[MAX_PATH];
+
+    //CreateProcessW may modify the command line, so pass a copy
+    xstrcpynW(wszCmdLine, wpCommand, MAX_PATH);
+    xmemset(&si, 0, sizeof(STARTUPINFOW));
+    si.cb=sizeof(STARTUPINFOW);
+    if (CreateProcessWide(NULL, wszCmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+      CloseHandle(pi.hProcess);
+      CloseHandle(pi.hThread);
+    }
+    else MessageBoxW(hDlg, wszCmdLine, L"Could not start program", MB_OK|MB_ICONERROR);
+  }
+}
+
+//Added: editor window, built in code so no .rc change is needed
+void EditDlgBar(HWND hDlg)
+{
+  static DWORD dwTemplate[16];  //Static = starts zeroed without memset. Trailing zeros = no menu, default class, no title
+  DLGTEMPLATE *lpdt=(DLGTEMPLATE *)dwTemplate;
+
+  lpdt->style=DS_MODALFRAME|DS_CENTER|WS_POPUP|WS_CAPTION|WS_SYSMENU;
+  lpdt->cx=360;
+  lpdt->cy=178;
+  DialogBoxIndirectParamW(hInstanceDLL, lpdt, hDlg, (DLGPROC)DlgBarEditProc, (LPARAM)SendMessage(hDlg, WM_GETFONT, 0, 0));
+}
+
+//Added: create a child control, position given in dialog units
+HWND CreateDlgBarControl(HWND hDlg, const wchar_t *wpClass, const wchar_t *wpText, DWORD dwStyle, int x, int y, int cx, int cy, int nID, HFONT hFont)
+{
+  RECT rc;
+  HWND hWnd;
+
+  rc.left=x;
+  rc.top=y;
+  rc.right=x + cx;
+  rc.bottom=y + cy;
+  MapDialogRect(hDlg, &rc);
+  hWnd=CreateWindowExWide((dwStyle & WS_BORDER)?WS_EX_CLIENTEDGE:0, wpClass, wpText, WS_CHILD|WS_VISIBLE|(dwStyle & ~WS_BORDER),
+                          rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, hDlg, (HMENU)(UINT_PTR)nID, hInstanceDLL, NULL);
+  SendMessage(hWnd, WM_SETFONT, (WPARAM)hFont, FALSE);
+  return hWnd;
+}
+
+BOOL CALLBACK DlgBarEditProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  int i;
+
+  if (uMsg == WM_INITDIALOG)
+  {
+    HFONT hFont=(HFONT)lParam;
+    HWND hWnd;
+
+    SetWindowTextWide(hDlg, L"Edit toolbar menu");
+    CreateDlgBarControl(hDlg, L"STATIC", L"Name", 0, 8, 6, 80, 9, -1, hFont);
+    CreateDlgBarControl(hDlg, L"STATIC", L"Program path, SelectAll, command number or script.js", 0, 94, 6, 258, 9, -1, hFont);
+    for (i=0; i < DLGBAR_MAX; ++i)
+    {
+      hWnd=CreateDlgBarControl(hDlg, L"EDIT", DlgBarItems[i].wszLabel, WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL, 8, 17 + i * 16, 82, 13, DLGBAR_NAME_CTL + i, hFont);
+      SendMessage(hWnd, EM_LIMITTEXT, DLGBAR_LABEL_SIZE - 1, 0);
+      hWnd=CreateDlgBarControl(hDlg, L"EDIT", DlgBarItems[i].wszCommand, WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL, 94, 17 + i * 16, 258, 13, DLGBAR_CMD_CTL + i, hFont);
+      SendMessage(hWnd, EM_LIMITTEXT, MAX_PATH - 1, 0);
+    }
+    CreateDlgBarControl(hDlg, L"BUTTON", L"OK", WS_TABSTOP|BS_DEFPUSHBUTTON, 248, 156, 50, 14, IDOK, hFont);
+    CreateDlgBarControl(hDlg, L"BUTTON", L"Cancel", WS_TABSTOP, 302, 156, 50, 14, IDCANCEL, hFont);
+    return TRUE;
+  }
+  else if (uMsg == WM_COMMAND)
+  {
+    if (LOWORD(wParam) == IDOK)
+    {
+      for (i=0; i < DLGBAR_MAX; ++i)
+      {
+        GetWindowTextWide(GetDlgItem(hDlg, DLGBAR_NAME_CTL + i), DlgBarItems[i].wszLabel, DLGBAR_LABEL_SIZE);
+        GetWindowTextWide(GetDlgItem(hDlg, DLGBAR_CMD_CTL + i), DlgBarItems[i].wszCommand, MAX_PATH);
+      }
+      SaveOptions(OF_DLGBAR);
+      EndDialog(hDlg, IDOK);
+    }
+    else if (LOWORD(wParam) == IDCANCEL)
+      EndDialog(hDlg, IDCANCEL);
+    return TRUE;
+  }
+  return FALSE;
+}
+
 LRESULT CALLBACK NewEditDlgProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
   LRESULT lResult;
@@ -892,6 +1168,11 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
   {
     if (nFocusChanged == -1)
       nFocusChanged=1;
+    if (cwprs->hwnd == hMainWnd && LOWORD(cwprs->wParam) != WA_INACTIVE)
+    {
+      if (!bLockRefresh)
+        PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+    }
   }
   else if (cwprs->message == WM_COMMAND)
   {
@@ -943,6 +1224,12 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
   else if (uMsg == AKDLL_REFRESH)
   {
     if (hToolbar) UpdateToolbar(&hStackToolbar);
+  }
+  else if (uMsg == WM_CLIPBOARDUPDATE)
+  {
+    //Clipboard changed (maybe in another program): Paste button state may have changed.
+    if (!bLockRefresh)
+      PostMessage(hWnd, AKDLL_REFRESH, 0, 0);
   }
   else if (uMsg == AKDLL_SETUP)
   {
@@ -1147,6 +1434,14 @@ BOOL CreateToolbarWindow()
                           NULL,
                           hInstanceDLL,
                           NULL);
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpAddClipboardFormatListener)(HWND);
+
+      //Windows Vista and later. Silently skipped on older systems.
+      if (lpAddClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "AddClipboardFormatListener"))
+        lpAddClipboardFormatListener(hToolbarBG);
+    }
   }
 
   if (nToolbarSide == TBSIDE_LEFT)
@@ -1184,6 +1479,509 @@ BOOL CreateToolbarWindow()
   SetToolbarSize(&hStackToolbar, -1);
   UpdateToolbar(&hStackToolbar);
   return bResult;
+}
+
+BOOL ClipboardHasText()
+{
+  //TRUE if the clipboard holds text that can be pasted. An empty text string (for example left by
+  //"echo off | clip") counts as nothing to paste. No C runtime calls are used.
+  static DWORD dwCachedSeq=0;
+  static BOOL bCachedValid=FALSE;
+  static BOOL bCachedResult=FALSE;
+  DWORD (WINAPI *lpGetClipboardSequenceNumber)(void);
+  DWORD dwSeq=0;
+  BOOL bHaveSeq=FALSE;
+  BOOL bOpened=FALSE;
+  BOOL bResult=TRUE;  //Stays TRUE when the content can not be examined.
+  BOOL bKnown=FALSE;
+  HANDLE hData;
+  const wchar_t *wpText;
+  int nTry;
+
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_TEXT))
+    return FALSE;
+
+  //Re-examine the clipboard only when it has changed (Windows 2000 and later).
+  if (lpGetClipboardSequenceNumber=(DWORD (WINAPI *)(void))GetProcAddress(GetModuleHandleA("user32.dll"), "GetClipboardSequenceNumber"))
+  {
+    dwSeq=lpGetClipboardSequenceNumber();
+    bHaveSeq=TRUE;
+    if (bCachedValid && dwCachedSeq == dwSeq)
+      return bCachedResult;
+  }
+
+  for (nTry=0; nTry < 5; ++nTry)
+  {
+    if (OpenClipboard(NULL))
+    {
+      bOpened=TRUE;
+      break;
+    }
+    Sleep(10);
+  }
+  if (!bOpened)
+    return TRUE; //Clipboard is busy. Assume text is there and do not cache.
+
+  //Windows converts between the text formats, so CF_UNICODETEXT works for any text.
+  if (hData=GetClipboardData(CF_UNICODETEXT))
+  {
+    if (wpText=(const wchar_t *)GlobalLock(hData))
+    {
+      bResult=(wpText[0] != L'\0');
+      bKnown=TRUE;
+      GlobalUnlock(hData);
+    }
+  }
+  CloseClipboard();
+
+  if (bHaveSeq && bKnown)
+  {
+    dwCachedSeq=dwSeq;
+    bCachedValid=TRUE;
+    bCachedResult=bResult;
+  }
+  return bResult;
+}
+
+BOOL ParseInactiveColor(const wchar_t *wpText, int *lpR, int *lpG, int *lpB)
+{
+  //Reads three numbers (0-255) from text such as "100, 125, 200". Any other characters
+  //(spaces, commas, quotes) separate the numbers. No C runtime calls are used.
+  int nValues[3];
+  int nCount=0;
+  int nNumber;
+
+  while (*wpText && nCount < 3)
+  {
+    if (*wpText >= L'0' && *wpText <= L'9')
+    {
+      nNumber=0;
+      while (*wpText >= L'0' && *wpText <= L'9')
+      {
+        if (nNumber < 1000)
+          nNumber=nNumber * 10 + (*wpText - L'0');
+        ++wpText;
+      }
+      if (nNumber > 255) nNumber=255;
+      nValues[nCount++]=nNumber;
+    }
+    else ++wpText;
+  }
+  if (nCount < 3)
+    return FALSE;
+
+  *lpR=nValues[0];
+  *lpG=nValues[1];
+  *lpB=nValues[2];
+  return TRUE;
+}
+
+void ApplyInactiveColor()
+{
+  //Called after the options are read. Keeps the defaults embedded in the DLL when the ini file has nothing usable.
+  int nR;
+  int nG;
+  int nB;
+
+  if (wszInactiveColor[0])
+  {
+    if (ParseInactiveColor(wszInactiveColor, &nR, &nG, &nB))
+    {
+      nInactiveR=nR;
+      nInactiveG=nG;
+      nInactiveB=nB;
+    }
+  }
+}
+
+int InkNormalize(int nValue, int nInk)
+{
+  //Maps nInk to 0 and 255 to 255 (nInk must be below 255).
+  int nResult=((nValue - nInk) * 255) / (255 - nInk);
+
+  if (nResult < 0) nResult=0;
+  if (nResult > 255) nResult=255;
+  return nResult;
+}
+
+HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
+{
+  //Builds the icon shown on inactive buttons: grey line art on a transparent background.
+  //Integer maths and no CRT calls only.
+  ICONINFO ii;
+  BITMAP bm;
+  BITMAPINFO bmi;
+  HDC hDC;
+  HBITMAP hbmNewColor=NULL;
+  HBITMAP hbmNewMask=NULL;
+  HICON hNewIcon=NULL;
+  BYTE *lpColor=NULL;
+  BYTE *lpMask=NULL;
+  BYTE *lpAlpha=NULL;
+  BYTE *lpGrown=NULL;
+  BYTE *lpFinal=NULL; //Alpha buffer used for the finished icon (points at lpAlpha or lpGrown).
+  BYTE *lpDst=NULL;
+  BYTE *lpMaskBits=NULL;
+  int nWidth;
+  int nHeight;
+  int nCount;
+  int nMaskPitch;
+  int nScale;
+  int nNewW;
+  int nNewH;
+  int nOffX;
+  int nOffY;
+  int nSx;
+  int nSy;
+  int nX0;
+  int nY0;
+  int nX1;
+  int nY1;
+  int nFx;
+  int nFy;
+  int nSrcAlpha;
+  int nInkLum;
+  int nMaxA;
+  int nInkR;
+  int nInkG;
+  int nInkB;
+  int nLum;
+  int nQR;
+  int nQG;
+  int nQB;
+  int nSumQ;
+  int nValid;
+  int nMean;
+  int nMax;
+  int nMin;
+  int nDark;
+  int nChroma;
+  int nGate;
+  int nWeight;
+  int nBest;
+  int nNext;
+  int x;
+  int y;
+  int dx;
+  int dy;
+  int i;
+  BOOL bHasAlpha=FALSE;
+
+  if (!GetIconInfo(hIcon, &ii))
+    return NULL;
+  if (!ii.hbmColor || !GetObject(ii.hbmColor, sizeof(BITMAP), &bm))
+    goto Free;
+  nWidth=bm.bmWidth;
+  nHeight=bm.bmHeight;
+  if (nWidth <= 0 || nHeight <= 0)
+    goto Free;
+  nCount=nWidth * nHeight;
+
+  lpColor=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  lpMask=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  lpAlpha=(BYTE *)GlobalAlloc(GPTR, nCount);
+  lpGrown=(BYTE *)GlobalAlloc(GPTR, nCount);
+  lpDst=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  if (!lpColor || !lpMask || !lpAlpha || !lpGrown || !lpDst)
+    goto Free;
+
+  //Read colour and mask as top-down 32-bit BGRA.
+  bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth=nWidth;
+  bmi.bmiHeader.biHeight=-nHeight;
+  bmi.bmiHeader.biPlanes=1;
+  bmi.bmiHeader.biBitCount=32;
+  bmi.bmiHeader.biCompression=BI_RGB;
+  bmi.bmiHeader.biSizeImage=0;
+  bmi.bmiHeader.biXPelsPerMeter=0;
+  bmi.bmiHeader.biYPelsPerMeter=0;
+  bmi.bmiHeader.biClrUsed=0;
+  bmi.bmiHeader.biClrImportant=0;
+
+  if (!(hDC=GetDC(NULL)))
+    goto Free;
+  if (!GetDIBits(hDC, ii.hbmColor, 0, nHeight, lpColor, &bmi, DIB_RGB_COLORS))
+  {
+    ReleaseDC(NULL, hDC);
+    goto Free;
+  }
+  if (ii.hbmMask)
+    GetDIBits(hDC, ii.hbmMask, 0, nHeight, lpMask, &bmi, DIB_RGB_COLORS);
+
+  for (i=0; i < nCount; ++i)
+  {
+    if (lpColor[i * 4 + 3])
+    {
+      bHasAlpha=TRUE;
+      break;
+    }
+  }
+
+  //Ink mode: treat the icon's own darkest solid colour as black, so an icon drawn in one
+  //colour (for example blue) is handled exactly like a black icon. Black icons are unchanged.
+  if (bInkMode)
+  {
+    nInkLum=256;
+    nInkR=0;
+    nInkG=0;
+    nInkB=0;
+
+    //Most opaque pixel of the icon. Only pixels close to it are used to find the ink colour.
+    nMaxA=0;
+    for (i=0; i < nCount; ++i)
+    {
+      if (bHasAlpha)
+        nSrcAlpha=lpColor[i * 4 + 3];
+      else
+        nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
+      if (nSrcAlpha > nMaxA) nMaxA=nSrcAlpha;
+    }
+
+    for (i=0; i < nCount; ++i)
+    {
+      if (bHasAlpha)
+        nSrcAlpha=lpColor[i * 4 + 3];
+      else
+        nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
+
+      if (nMaxA >= 32 && nSrcAlpha >= nMaxA - 16)
+      {
+        nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
+        if (nLum < nInkLum)
+        {
+          nInkLum=nLum;
+          nInkB=lpColor[i * 4];
+          nInkG=lpColor[i * 4 + 1];
+          nInkR=lpColor[i * 4 + 2];
+        }
+      }
+    }
+
+    if (nInkLum <= 200)
+    {
+      for (i=0; i < nCount; ++i)
+      {
+        nValid=0;
+        nSumQ=0;
+        nQB=-1;
+        nQG=-1;
+        nQR=-1;
+        if (nInkB <= 200)
+        {
+          nQB=InkNormalize(lpColor[i * 4], nInkB);
+          nSumQ+=nQB;
+          ++nValid;
+        }
+        if (nInkG <= 200)
+        {
+          nQG=InkNormalize(lpColor[i * 4 + 1], nInkG);
+          nSumQ+=nQG;
+          ++nValid;
+        }
+        if (nInkR <= 200)
+        {
+          nQR=InkNormalize(lpColor[i * 4 + 2], nInkR);
+          nSumQ+=nQR;
+          ++nValid;
+        }
+        if (nValid)
+        {
+          nMean=nSumQ / nValid;
+          lpColor[i * 4]=(BYTE)((nQB >= 0)?nQB:nMean);
+          lpColor[i * 4 + 1]=(BYTE)((nQG >= 0)?nQG:nMean);
+          lpColor[i * 4 + 2]=(BYTE)((nQR >= 0)?nQR:nMean);
+        }
+      }
+    }
+  }
+
+  //Weight 0-255 per pixel: opaque and dark = strong, light or transparent = 0.
+  for (i=0; i < nCount; ++i)
+  {
+    if (bHasAlpha)
+      nSrcAlpha=lpColor[i * 4 + 3];
+    else
+      nSrcAlpha=(lpMask[i * 4] > 127)?0:255; //Mask bit 1 = transparent.
+
+    //Darkness = how far the brightest channel is from white. Black = 255, white = 0.
+    nMax=lpColor[i * 4 + 2];
+    nMin=lpColor[i * 4 + 2];
+    if (lpColor[i * 4 + 1] > nMax) nMax=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] > nMax) nMax=lpColor[i * 4];
+    if (lpColor[i * 4 + 1] < nMin) nMin=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] < nMin) nMin=lpColor[i * 4];
+    nDark=255 - nMax;
+    nChroma=nMax - nMin;
+
+    //Pale tones vanish, black stays.
+    if (nDark <= INACTIVE_DARK_FLOOR)
+      nDark=0;
+    else
+      nDark=((nDark - INACTIVE_DARK_FLOOR) * 255) / (255 - INACTIVE_DARK_FLOOR);
+
+    //Coloured pixels vanish, black and grey stay.
+    if (nChroma <= INACTIVE_CHROMA_LOW)
+      nGate=255;
+    else if (nChroma >= INACTIVE_CHROMA_HIGH)
+      nGate=0;
+    else
+      nGate=((INACTIVE_CHROMA_HIGH - nChroma) * 255) / (INACTIVE_CHROMA_HIGH - INACTIVE_CHROMA_LOW);
+
+    nWeight=(nDark * nGate) / 255;
+    nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
+    lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
+    lpGrown[i]=(BYTE)nSrcAlpha; //Temporarily retain the source opacity.
+  }
+
+  //Add the outer edge of every opaque shape. This also handles icons made entirely
+  //from solid colours, which have no black line for the dark-pixel detector to find.
+  for (y=0; y < nHeight; ++y)
+  {
+    for (x=0; x < nWidth; ++x)
+    {
+      i=y * nWidth + x;
+      if (lpGrown[i] >= 128)
+      {
+        BOOL bEdge=FALSE;
+        for (dy=-1; dy <= 1 && !bEdge; ++dy)
+        {
+          for (dx=-1; dx <= 1; ++dx)
+          {
+            if (dx == 0 && dy == 0)
+              continue;
+            if (x + dx < 0 || x + dx >= nWidth || y + dy < 0 || y + dy >= nHeight ||
+                lpGrown[(y + dy) * nWidth + (x + dx)] < 128)
+            {
+              bEdge=TRUE;
+              break;
+            }
+          }
+        }
+        if (bEdge)
+          lpAlpha[i]=255;
+      }
+    }
+  }
+
+  //Thicken lines (max filter).
+  for (y=0; y < nHeight; ++y)
+  {
+    for (x=0; x < nWidth; ++x)
+    {
+      nBest=0;
+      for (dy=-INACTIVE_GROW; dy <= INACTIVE_GROW; ++dy)
+      {
+        for (dx=-INACTIVE_GROW; dx <= INACTIVE_GROW; ++dx)
+        {
+          if (y + dy < 0 || y + dy >= nHeight || x + dx < 0 || x + dx >= nWidth)
+            continue;
+          nNext=lpAlpha[(y + dy) * nWidth + (x + dx)];
+          if (nNext > nBest) nBest=nNext;
+        }
+      }
+      lpGrown[y * nWidth + x]=(BYTE)nBest;
+    }
+  }
+
+  //Reduce the icon to INACTIVE_SCALE percent, centred in the same canvas.
+  //Bilinear sampling with 8-bit fractions. Result is stored in lpAlpha.
+  nScale=INACTIVE_SCALE; //Kept in a variable so any value (also 100) compiles without constant-condition warnings.
+  if (nScale > 0 && nScale < 100)
+  {
+    nNewW=(nWidth * nScale + 50) / 100;
+    nNewH=(nHeight * nScale + 50) / 100;
+    if (nNewW < 1) nNewW=1;
+    if (nNewH < 1) nNewH=1;
+    nOffX=(nWidth - nNewW) / 2;
+    nOffY=(nHeight - nNewH) / 2;
+
+    for (y=0; y < nHeight; ++y)
+    {
+      for (x=0; x < nWidth; ++x)
+      {
+        i=y * nWidth + x;
+        if (x < nOffX || x >= nOffX + nNewW || y < nOffY || y >= nOffY + nNewH)
+        {
+          lpAlpha[i]=0;
+          continue;
+        }
+
+        //Source position in 1/256 pixel units, pixel centres aligned.
+        nSx=(((x - nOffX) * 2 + 1) * nWidth * 128) / nNewW - 128;
+        nSy=(((y - nOffY) * 2 + 1) * nHeight * 128) / nNewH - 128;
+        if (nSx < 0) nSx=0;
+        if (nSy < 0) nSy=0;
+        if (nSx > (nWidth - 1) * 256) nSx=(nWidth - 1) * 256;
+        if (nSy > (nHeight - 1) * 256) nSy=(nHeight - 1) * 256;
+        nX0=nSx >> 8;
+        nY0=nSy >> 8;
+        nFx=nSx & 255;
+        nFy=nSy & 255;
+        nX1=(nX0 + 1 < nWidth)?nX0 + 1:nX0;
+        nY1=(nY0 + 1 < nHeight)?nY0 + 1:nY0;
+
+        nBest=(((lpGrown[nY0 * nWidth + nX0] * (256 - nFx) + lpGrown[nY0 * nWidth + nX1] * nFx) * (256 - nFy)) +
+               ((lpGrown[nY1 * nWidth + nX0] * (256 - nFx) + lpGrown[nY1 * nWidth + nX1] * nFx) * nFy)) >> 16;
+        lpAlpha[i]=(BYTE)((nBest > 255)?255:nBest);
+      }
+    }
+    lpFinal=lpAlpha;
+  }
+  else
+  {
+    //No copy loop here: the compiler would turn it into a memcpy call and this plugin is linked without the C runtime.
+    lpFinal=lpGrown;
+  }
+
+  //Build the new bitmaps.
+  nMaskPitch=((nWidth + 15) / 16) * 2;
+  lpMaskBits=(BYTE *)GlobalAlloc(GPTR, nMaskPitch * nHeight);
+  if (!lpMaskBits)
+  {
+    ReleaseDC(NULL, hDC);
+    goto Free;
+  }
+  for (y=0; y < nHeight; ++y)
+  {
+    for (x=0; x < nWidth; ++x)
+    {
+      i=y * nWidth + x;
+      lpDst[i * 4]=(BYTE)nInactiveB;
+      lpDst[i * 4 + 1]=(BYTE)nInactiveG;
+      lpDst[i * 4 + 2]=(BYTE)nInactiveR;
+      lpDst[i * 4 + 3]=lpFinal[i];
+      if (lpFinal[i] < 128) //Mask bit 1 = transparent.
+        lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
+    }
+  }
+  hbmNewColor=CreateBitmap(nWidth, nHeight, 1, 32, lpDst);
+  hbmNewMask=CreateBitmap(nWidth, nHeight, 1, 1, lpMaskBits);
+  ReleaseDC(NULL, hDC);
+
+  if (hbmNewColor && hbmNewMask)
+  {
+    ICONINFO iiNew;
+
+    iiNew.fIcon=TRUE;
+    iiNew.xHotspot=0;
+    iiNew.yHotspot=0;
+    iiNew.hbmMask=hbmNewMask;
+    iiNew.hbmColor=hbmNewColor;
+    hNewIcon=CreateIconIndirect(&iiNew);
+  }
+
+  Free:
+  if (hbmNewColor) DeleteObject(hbmNewColor);
+  if (hbmNewMask) DeleteObject(hbmNewMask);
+  if (ii.hbmColor) DeleteObject(ii.hbmColor);
+  if (ii.hbmMask) DeleteObject(ii.hbmMask);
+  if (lpColor) GlobalFree(lpColor);
+  if (lpMask) GlobalFree(lpMask);
+  if (lpAlpha) GlobalFree(lpAlpha);
+  if (lpGrown) GlobalFree(lpGrown);
+  if (lpDst) GlobalFree(lpDst);
+  if (lpMaskBits) GlobalFree(lpMaskBits);
+  return hNewIcon;
 }
 
 BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
@@ -1262,7 +2060,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
     hStack->hImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
     ImageList_SetBkColor(hStack->hImageList, GetSysColor(COLOR_BTNFACE));
 
-    if (nGrayedIcons == GI_PLUGIN)
+    if (nGrayedIcons == GI_PLUGIN || nGrayedIcons == GI_OUTLINE || nGrayedIcons == GI_INK)
     {
       hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
       ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
@@ -1724,7 +2522,18 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (hAdjustIcon=IconMenu_AdjustIcon(NULL, hIcon, TRUE, 30, 0))
+                  if (nGrayedIcons == GI_OUTLINE || nGrayedIcons == GI_INK)
+                  {
+                    //Added: grey outline in InactiveColor (modes 2 and 3)
+                    if (hAdjustIcon=CreateInactiveIcon(hIcon, nGrayedIcons == GI_INK))
+                    {
+                      ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
+                      DestroyIcon(hAdjustIcon);
+                    }
+                    else
+                      ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
+                  }
+                  else if (hAdjustIcon=IconMenu_AdjustIcon(NULL, hIcon, TRUE, 30, 0))
                   {
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
@@ -2333,7 +3142,29 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
 
             if (nCommand)
             {
-              if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
+              //Added: special handling for the Save and Paste toolbar commands.
+              //4105 = Save: inactive unless the current document has unsaved changes.
+              //4155 = Paste: inactive unless the clipboard contains pasteable data.
+              if (nCommand == 4105 || nCommand == 4155)
+              {
+                BOOL bCommandEnabled=FALSE;
+
+                if (!ei.hWndEdit)
+                  SendMessage(hMainWnd, AKD_GETEDITINFO, (WPARAM)NULL, (LPARAM)&ei);
+
+                if (ei.hWndEdit && !ei.bReadOnly)
+                {
+                  if (nCommand == 4105)
+                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_GETMODIFY, 0, 0);
+                  else // nCommand == 4155
+                    //Paste is only possible when the clipboard holds some text (an empty string does not count).
+                    bCommandEnabled=ClipboardHasText();
+                }
+
+                //Report the result through dwMenuState. The common code below applies it once.
+                dwMenuState=bCommandEnabled?0:MF_GRAYED;
+              }
+              else if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_WE ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_NS)
               {
@@ -2795,6 +3626,13 @@ void DestroyToolbarWindow(BOOL bDestroyBG)
 
   if (bDestroyBG)
   {
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpRemoveClipboardFormatListener)(HWND);
+
+      if (lpRemoveClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "RemoveClipboardFormatListener"))
+        lpRemoveClipboardFormatListener(hToolbarBG);
+    }
     DestroyWindow(hToolbarBG);
     hToolbarBG=NULL;
     UnregisterClassWide(TOOLBARBACKGROUNDW, hInstanceDLL);
@@ -3246,12 +4084,17 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
     WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
     WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
+    WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, sizeof(wszInactiveColor));
+    ApplyInactiveColor();
     WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
     WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
     WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, MAX_PATH * sizeof(wchar_t));
     WideOption(hOptions, L"Wrappable", PO_DWORD, (LPBYTE)&bWrappable, sizeof(DWORD));
     WideOption(hOptions, L"WindowRect", PO_BINARY, (LPBYTE)&rcMainCurrentDialog, sizeof(RECT));
+    //Added: replaces the defaults only if the user has saved a list
+    if (WideOption(hOptions, L"DlgBarItems", PO_BINARY, NULL, 0) == sizeof(DlgBarItems))
+      WideOption(hOptions, L"DlgBarItems", PO_BINARY, (LPBYTE)DlgBarItems, sizeof(DlgBarItems));
 
     SendMessage(hMainWnd, AKD_ENDOPTIONS, (WPARAM)hOptions, 0);
   }
@@ -3276,11 +4119,17 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
       WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
       WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
+      if (wszInactiveColor[0])
+        WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, ((int)xstrlenW(wszInactiveColor) + 1) * sizeof(wchar_t));
       WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
       WideOption(hOptions, L"Wrappable", PO_DWORD, (LPBYTE)&bWrappable, sizeof(DWORD));
       WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, ((int)xstrlenW(wszRowList) + 1) * sizeof(wchar_t));
+    }
+    if (dwFlags & OF_DLGBAR)
+    {
+      WideOption(hOptions, L"DlgBarItems", PO_BINARY, (LPBYTE)DlgBarItems, sizeof(DlgBarItems));
     }
     if (dwFlags & OF_RECT)
     {
