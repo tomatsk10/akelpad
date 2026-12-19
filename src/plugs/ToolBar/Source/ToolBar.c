@@ -250,6 +250,7 @@
 #define DLGBAR_SELECTALL   4       //Select all text in the dialog edit box
 #define DLGBAR_MAX         8       //Largest number of user items
 #define DLGBAR_LABEL_SIZE  32
+#define DLGBAR_SEPARATOR_WIDTH 8  //Width in pixels of the separator after each item in the bar
 #define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
 #define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
 #define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
@@ -852,30 +853,40 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 //Added: (re)build the buttons. "Edit..." comes first so it is never cut off.
 void FillDlgBar(HWND hWndBar)
 {
-  TBBUTTON tbb[DLGBAR_MAX + 1];
-  int nCount=1;
+  TBBUTTON tbb[(DLGBAR_MAX + 1) * 2];  //Every button is followed by a separator
+  int nCount=0;
   int i;
 
   while (SendMessage(hWndBar, TB_DELETEBUTTON, 0, 0));
 
   xmemset(tbb, 0, sizeof(tbb));
-  tbb[0].idCommand=DLGBAR_EDIT_ID;
-  tbb[0].iString=(INT_PTR)L"Edit...";
 
+  //"Edit..." button, then a separator
+  tbb[nCount].idCommand=DLGBAR_EDIT_ID;
+  tbb[nCount].iString=(INT_PTR)L"Edit...";
+  tbb[nCount].iBitmap=-2;  //I_IMAGENONE
+  tbb[nCount].fsState=TBSTATE_ENABLED;
+  tbb[nCount].fsStyle=TBSTYLE_BUTTON|TBSTYLE_AUTOSIZE;
+  ++nCount;
+  tbb[nCount].iBitmap=DLGBAR_SEPARATOR_WIDTH;  //For a separator, iBitmap is its width in pixels
+  tbb[nCount].fsStyle=TBSTYLE_SEP;
+  ++nCount;
+
+  //Each user item is followed by a separator, so a newly added item always gets one
   for (i=0; i < DLGBAR_MAX; ++i)
   {
     if (*DlgBarItems[i].wszLabel && *DlgBarItems[i].wszCommand)
     {
       tbb[nCount].idCommand=DLGBAR_FIRST_ID + i;
       tbb[nCount].iString=(INT_PTR)DlgBarItems[i].wszLabel;
+      tbb[nCount].iBitmap=-2;  //I_IMAGENONE
+      tbb[nCount].fsState=TBSTATE_ENABLED;
+      tbb[nCount].fsStyle=TBSTYLE_BUTTON|TBSTYLE_AUTOSIZE;
+      ++nCount;
+      tbb[nCount].iBitmap=DLGBAR_SEPARATOR_WIDTH;
+      tbb[nCount].fsStyle=TBSTYLE_SEP;
       ++nCount;
     }
-  }
-  for (i=0; i < nCount; ++i)
-  {
-    tbb[i].iBitmap=-2;  //I_IMAGENONE
-    tbb[i].fsState=TBSTATE_ENABLED;
-    tbb[i].fsStyle=TBSTYLE_BUTTON|TBSTYLE_AUTOSIZE;
   }
   SendMessage(hWndBar, TB_ADDBUTTONSW, nCount, (LPARAM)tbb);
 }
