@@ -254,7 +254,7 @@
 #define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
 #define DLGBAR_SHOW_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX + 1)  //"Show menu" tickbox
 #define DLGBAR_SHOW_X      237     //Tickbox position and size in dialog units (see IDD_SETUP in the .rc):
-#define DLGBAR_SHOW_Y      216     //free space to the right of the Rows box, above the OK button,
+#define DLGBAR_SHOW_Y      214     //free space to the right of the Rows box, above the OK button,
 #define DLGBAR_SHOW_WIDTH  60      //close to the Wrap tickbox.
 #define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
 #define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
