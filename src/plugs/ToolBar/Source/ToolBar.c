@@ -253,9 +253,7 @@
 #define DLGBAR_SEPARATOR_WIDTH 8  //Width in pixels of the separator after each item in the bar
 #define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
 #define DLGBAR_SHOW_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX + 1)  //"Show menu" tickbox
-#define DLGBAR_SHOW_X      237     //Tickbox position and size in dialog units (see IDD_SETUP in the .rc):
-#define DLGBAR_SHOW_Y      214     //free space to the right of the Rows box, above the OK button,
-#define DLGBAR_SHOW_WIDTH  60      //close to the Wrap tickbox.
+#define DLGBAR_SHOW_WIDTH  60      //Width of the "Show menu" tickbox in dialog units. It sits at the far right of the menu's row.
 #define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
 #define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
 #define OF_DLGBAR          0x8
@@ -594,7 +592,6 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                              {&hWndCancel,           RDS_MOVE|RDS_X, 0},
                              {&hWndCancel,           RDS_MOVE|RDS_Y, 0},
                              {&hWndShowBar,          RDS_MOVE|RDS_X, 0},
-                             {&hWndShowBar,          RDS_MOVE|RDS_Y, 0},
                              {0, 0, 0}};
 
   if (uMsg == WM_INITDIALOG)
@@ -698,36 +695,9 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   {
     if (LOWORD(wParam) == DLGBAR_SHOW_ID && HIWORD(wParam) == BN_CLICKED)
     {
+      //Only the menu is hidden. Its row (and the tickbox in it) stays, so the text box below does not move.
       if (hWndDlgBar)
-      {
-        BOOL bShow=(SendMessage((HWND)lParam, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        BOOL bShown=(GetWindowLongPtrWide(hWndDlgBar, GWL_STYLE) & WS_VISIBLE)?TRUE:FALSE;
-
-        if (bShow != bShown)
-        {
-          RECT rcBar;
-          RECT rcText;
-          int nBarHeight;
-
-          GetWindowRect(hWndDlgBar, &rcBar);
-          nBarHeight=rcBar.bottom - rcBar.top;
-          GetWindowRect(hWndToolBarText, &rcText);
-          MapWindowPoints(NULL, hDlg, (LPPOINT)&rcText, 2);
-
-          //Showing: the text box gives up the top row. Hiding: it takes the row back.
-          if (bShow)
-          {
-            rcText.top+=nBarHeight;
-            ShowWindow(hWndDlgBar, SW_SHOW);
-          }
-          else
-          {
-            rcText.top-=nBarHeight;
-            ShowWindow(hWndDlgBar, SW_HIDE);
-          }
-          SetWindowPos(hWndToolBarText, 0, rcText.left, rcText.top, rcText.right - rcText.left, rcText.bottom - rcText.top, SWP_NOZORDER|SWP_NOACTIVATE);
-        }
-      }
+        ShowWindow(hWndDlgBar, (SendMessage((HWND)lParam, BM_GETCHECK, 0, 0) == BST_CHECKED)?SW_SHOW:SW_HIDE);
       return TRUE;
     }
     if (hWndDlgBar && (HWND)lParam == hWndDlgBar)
@@ -950,7 +920,9 @@ HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
   HWND hWndShow;
   HFONT hFont=(HFONT)SendMessage(hDlg, WM_GETFONT, 0, 0);
   RECT rc;
+  RECT rcShow;
   int nHeight;
+  int nShowWidth;
 
   GetWindowRect(hWndBelow, &rc);
   MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
@@ -967,19 +939,27 @@ HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
   FillDlgBar(hWndBar);
 
   nHeight=HIWORD(SendMessage(hWndBar, TB_GETBUTTONSIZE, 0, 0)) + 4;
-  SetWindowPos(hWndBar, 0, rc.left, rc.top, rc.right - rc.left, nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
 
-  //Only take the top row from the text box while the menu is shown.
-  if (bDlgBarVisible)
-    SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  //"Show menu" tickbox at the far right of the menu's row. The row is always kept,
+  //even when the menu is hidden, so the tickbox stays reachable.
+  rcShow.left=0;
+  rcShow.top=0;
+  rcShow.right=DLGBAR_SHOW_WIDTH;
+  rcShow.bottom=10;
+  MapDialogRect(hDlg, &rcShow);
+  nShowWidth=rcShow.right;
 
-  //"Show menu" tickbox, close to the Wrap tickbox.
-  if (hWndShow=CreateDlgBarControl(hDlg, L"BUTTON", L"Show menu", WS_TABSTOP|BS_AUTOCHECKBOX,
-                                   DLGBAR_SHOW_X, DLGBAR_SHOW_Y, DLGBAR_SHOW_WIDTH, 8, DLGBAR_SHOW_ID, hFont))
+  if (hWndShow=CreateWindowExWide(0, L"BUTTON", L"Show menu", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+                                  rc.right - nShowWidth, rc.top, nShowWidth, nHeight, hDlg, (HMENU)(UINT_PTR)DLGBAR_SHOW_ID, hInstanceDLL, NULL))
   {
+    SendMessage(hWndShow, WM_SETFONT, (WPARAM)hFont, FALSE);
     if (bDlgBarVisible)
       SendMessage(hWndShow, BM_SETCHECK, BST_CHECKED, 0);
   }
+  else nShowWidth=0;
+
+  SetWindowPos(hWndBar, 0, rc.left, rc.top, rc.right - rc.left - nShowWidth, nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
   return hWndBar;
 }
 
