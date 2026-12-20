@@ -252,6 +252,10 @@
 #define DLGBAR_LABEL_SIZE  32
 #define DLGBAR_SEPARATOR_WIDTH 8  //Width in pixels of the separator after each item in the bar
 #define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
+#define DLGBAR_SHOW_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX + 1)  //"Show menu" tickbox
+#define DLGBAR_SHOW_X      237     //Tickbox position and size in dialog units (see IDD_SETUP in the .rc):
+#define DLGBAR_SHOW_Y      216     //free space to the right of the Rows box, above the OK button,
+#define DLGBAR_SHOW_WIDTH  60      //close to the Wrap tickbox.
 #define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
 #define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
 #define OF_DLGBAR          0x8
@@ -454,6 +458,8 @@ BOOL bLockRefresh=FALSE;
 HWND hWndMainDlg=NULL;
 
 //Setup dialog toolbar items: defaults until the user saves their own (added)
+BOOL bDlgBarVisible=TRUE;  //Show the editable menu at the top of the dialog (ini: DlgBarVisible)
+
 DLGBARITEM DlgBarItems[DLGBAR_MAX]={
   {L"Select All",   L"SelectAll"},
   {L"Find/Replace", L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\Claude_FindReplace4_x64.exe\""},
@@ -568,6 +574,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   static HWND hWndOK;
   static HWND hWndCancel;
   static HWND hWndDlgBar;
+  static HWND hWndShowBar;
   static RESIZEDIALOG rds[]={{&hWndToolBarText,      RDS_SIZE|RDS_X, 0},
                              {&hWndToolBarText,      RDS_SIZE|RDS_Y, 0},
                              {&hWndBigIconsCheck,    RDS_MOVE|RDS_Y, 0},
@@ -586,6 +593,8 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                              {&hWndOK,               RDS_MOVE|RDS_Y, 0},
                              {&hWndCancel,           RDS_MOVE|RDS_X, 0},
                              {&hWndCancel,           RDS_MOVE|RDS_Y, 0},
+                             {&hWndShowBar,          RDS_MOVE|RDS_X, 0},
+                             {&hWndShowBar,          RDS_MOVE|RDS_Y, 0},
                              {0, 0, 0}};
 
   if (uMsg == WM_INITDIALOG)
@@ -649,6 +658,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     //Added. Must stay before AKD_RESIZEDIALOG (end of this function) so it sees the new edit position.
     hWndDlgBar=CreateDlgBar(hDlg, hWndToolBarText);
+    hWndShowBar=GetDlgItem(hDlg, DLGBAR_SHOW_ID);
 
     lpOldEditDlgProc=(WNDPROC)GetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC);
     SetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC, (UINT_PTR)NewEditDlgProc);
@@ -686,6 +696,40 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   }
   else if (uMsg == WM_COMMAND)
   {
+    if (LOWORD(wParam) == DLGBAR_SHOW_ID && HIWORD(wParam) == BN_CLICKED)
+    {
+      if (hWndDlgBar)
+      {
+        BOOL bShow=(SendMessage((HWND)lParam, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        BOOL bShown=(GetWindowLongPtrWide(hWndDlgBar, GWL_STYLE) & WS_VISIBLE)?TRUE:FALSE;
+
+        if (bShow != bShown)
+        {
+          RECT rcBar;
+          RECT rcText;
+          int nBarHeight;
+
+          GetWindowRect(hWndDlgBar, &rcBar);
+          nBarHeight=rcBar.bottom - rcBar.top;
+          GetWindowRect(hWndToolBarText, &rcText);
+          MapWindowPoints(NULL, hDlg, (LPPOINT)&rcText, 2);
+
+          //Showing: the text box gives up the top row. Hiding: it takes the row back.
+          if (bShow)
+          {
+            rcText.top+=nBarHeight;
+            ShowWindow(hWndDlgBar, SW_SHOW);
+          }
+          else
+          {
+            rcText.top-=nBarHeight;
+            ShowWindow(hWndDlgBar, SW_HIDE);
+          }
+          SetWindowPos(hWndToolBarText, 0, rcText.left, rcText.top, rcText.right - rcText.left, rcText.bottom - rcText.top, SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+      }
+      return TRUE;
+    }
     if (hWndDlgBar && (HWND)lParam == hWndDlgBar)
     {
       if (LOWORD(wParam) == DLGBAR_EDIT_ID)
@@ -787,6 +831,14 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
           bWrappable=!bWrappable;
           bUpdate=TRUE;
+        }
+
+        //Show menu (dialog only, so the toolbar itself does not need recreating)
+        {
+          HWND hWndShow=GetDlgItem(hDlg, DLGBAR_SHOW_ID);
+
+          if (hWndShow)
+            bDlgBarVisible=(SendMessage(hWndShow, BM_GETCHECK, 0, 0) == BST_CHECKED);
         }
 
         if (SendMessage(hWndToolBarText, EM_GETMODIFY, 0, 0))
@@ -895,6 +947,8 @@ void FillDlgBar(HWND hWndBar)
 HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
 {
   HWND hWndBar;
+  HWND hWndShow;
+  HFONT hFont=(HFONT)SendMessage(hDlg, WM_GETFONT, 0, 0);
   RECT rc;
   int nHeight;
 
@@ -902,19 +956,30 @@ HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
   MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
 
   if (!(hWndBar=CreateWindowExWide(0, L"ToolbarWindow32", NULL,
-                  WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|TBSTYLE_LIST|CCS_NOPARENTALIGN|CCS_NORESIZE|CCS_NODIVIDER,
+                  WS_CHILD|(bDlgBarVisible?WS_VISIBLE:0)|TBSTYLE_FLAT|TBSTYLE_LIST|CCS_NOPARENTALIGN|CCS_NORESIZE|CCS_NODIVIDER,
                   0, 0, 0, 0, hDlg, NULL, hInstanceDLL, NULL)))
     return NULL;
 
   SendMessage(hWndBar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-  SendMessage(hWndBar, WM_SETFONT, SendMessage(hDlg, WM_GETFONT, 0, 0), FALSE);
+  SendMessage(hWndBar, WM_SETFONT, (WPARAM)hFont, FALSE);
   SendMessage(hWndBar, TB_SETBITMAPSIZE, 0, MAKELONG(0, 0));
 
   FillDlgBar(hWndBar);
 
   nHeight=HIWORD(SendMessage(hWndBar, TB_GETBUTTONSIZE, 0, 0)) + 4;
   SetWindowPos(hWndBar, 0, rc.left, rc.top, rc.right - rc.left, nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
-  SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+
+  //Only take the top row from the text box while the menu is shown.
+  if (bDlgBarVisible)
+    SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+
+  //"Show menu" tickbox, close to the Wrap tickbox.
+  if (hWndShow=CreateDlgBarControl(hDlg, L"BUTTON", L"Show menu", WS_TABSTOP|BS_AUTOCHECKBOX,
+                                   DLGBAR_SHOW_X, DLGBAR_SHOW_Y, DLGBAR_SHOW_WIDTH, 8, DLGBAR_SHOW_ID, hFont))
+  {
+    if (bDlgBarVisible)
+      SendMessage(hWndShow, BM_SETCHECK, BST_CHECKED, 0);
+  }
   return hWndBar;
 }
 
@@ -4144,6 +4209,7 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
     WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, MAX_PATH * sizeof(wchar_t));
     WideOption(hOptions, L"Wrappable", PO_DWORD, (LPBYTE)&bWrappable, sizeof(DWORD));
+    WideOption(hOptions, L"DlgBarVisible", PO_DWORD, (LPBYTE)&bDlgBarVisible, sizeof(DWORD));
     WideOption(hOptions, L"WindowRect", PO_BINARY, (LPBYTE)&rcMainCurrentDialog, sizeof(RECT));
     //Added: replaces the defaults only if the user has saved a list
     if (WideOption(hOptions, L"DlgBarItems", PO_BINARY, NULL, 0) == sizeof(DlgBarItems))
@@ -4178,6 +4244,7 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
       WideOption(hOptions, L"Wrappable", PO_DWORD, (LPBYTE)&bWrappable, sizeof(DWORD));
+      WideOption(hOptions, L"DlgBarVisible", PO_DWORD, (LPBYTE)&bDlgBarVisible, sizeof(DWORD));
       WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, ((int)xstrlenW(wszRowList) + 1) * sizeof(wchar_t));
     }
     if (dwFlags & OF_DLGBAR)
