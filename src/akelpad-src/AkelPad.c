@@ -868,8 +868,8 @@ EXTERN_C int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPTSTR lpCmd
   fdInit.nBkImageAlpha=EDIT_BKIMAGEALPHA;
 
   //--Save place--
-  moInit.nSaveSettings=SS_REGISTRY;
-  moInit.nSaveHistory=SS_REGISTRY;
+  moInit.nSaveSettings=SS_INI;
+  moInit.nSaveHistory=SS_INI;
 
   //--Manual--
   moInit.dwShowModify=SM_STATUSBAR|SM_TABTITLE_MDI;
@@ -1053,11 +1053,11 @@ EXTERN_C int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPTSTR lpCmd
 
     if (hDC=GetDC(NULL))
     {
-      fdInit.lf.lfHeight=-MulDiv(10, GetDeviceCaps(hDC, LOGPIXELSY), 72);
+      fdInit.lf.lfHeight=-MulDiv(11, GetDeviceCaps(hDC, LOGPIXELSY), 72);
       fdInit.lf.lfWidth=0;
       fdInit.lf.lfEscapement=0;
       fdInit.lf.lfOrientation=0;
-      fdInit.lf.lfWeight=FW_NORMAL;
+      fdInit.lf.lfWeight=FW_SEMIBOLD;
       fdInit.lf.lfItalic=FALSE;
       fdInit.lf.lfUnderline=FALSE;
       fdInit.lf.lfStrikeOut=FALSE;
@@ -1066,7 +1066,7 @@ EXTERN_C int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPTSTR lpCmd
       fdInit.lf.lfClipPrecision=CLIP_DEFAULT_PRECIS;
       fdInit.lf.lfQuality=DEFAULT_QUALITY;
       fdInit.lf.lfPitchAndFamily=DEFAULT_PITCH;
-      xstrcpynW(fdInit.lf.lfFaceName, L"Courier New", LF_FACESIZE);
+      xstrcpynW(fdInit.lf.lfFaceName, L"Segoe UI", LF_FACESIZE);
       ReleaseDC(NULL, hDC);
     }
   }
